@@ -13,21 +13,15 @@ from socratic_engine import SocraticEngine
 from problems import PROBLEMS
 
 # --- Page Config ---
-st.set_page_config(
-    page_title="Socratic Engine",
-    page_icon="🧠",
-    layout="centered",
-)
+st.set_page_config(page_title="Socratic Engine", page_icon="🧠", layout="centered")
 
-# --- Session State Init ---
+# --- Session State ---
 if "engine" not in st.session_state:
     st.session_state.engine = None
 if "messages" not in st.session_state:
     st.session_state.messages = []
 if "current_problem" not in st.session_state:
     st.session_state.current_problem = None
-if "session_log" not in st.session_state:
-    st.session_state.session_log = []
 
 # --- Sidebar ---
 with st.sidebar:
@@ -35,27 +29,30 @@ with st.sidebar:
     st.markdown("*An AI tutor that teaches by asking, not telling.*")
     st.divider()
 
-    # API Key
-    api_key = st.text_input(
-        "OpenAI API Key",
-        type="password",
-        help="Required. Your key is processed locally and never stored.",
+    # Backend selection
+    backend = st.selectbox(
+        "AI Backend",
+        ["Ollama (free, local)", "OpenAI (paid)", "Demo (no API)"],
+        index=0,
+        help="Ollama runs locally for free. Demo uses rule-based responses.",
     )
 
-    # Model selection
-    model = st.selectbox(
-        "Model",
-        ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"],
-        index=0,
-    )
+    # API key (only for OpenAI)
+    api_key = None
+    model = None
+    if backend == "OpenAI (paid)":
+        api_key = st.text_input("OpenAI API Key", type="password")
+        model = st.selectbox("Model", ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"], index=0)
+    elif backend == "Ollama (free, local)":
+        model = st.text_input("Ollama model", value="qwen2.5:3b")
+        st.caption("Install: `ollama pull qwen2.5:3b`")
+
+    backend_key = "ollama" if "Ollama" in backend else ("openai" if "OpenAI" in backend else "mock")
 
     st.divider()
 
     # Topic selection
-    topic = st.selectbox(
-        "Choose a topic",
-        list(PROBLEMS.keys()),
-    )
+    topic = st.selectbox("Choose a topic", list(PROBLEMS.keys()))
 
     st.divider()
 
@@ -67,18 +64,14 @@ with st.sidebar:
         st.metric("Confusion Level", f"{stats['confusion_level']:.0%}")
         st.metric("Insights Gained", stats["insights"])
         if stats["questions_asked"] > 0:
-            st.metric(
-                "Independence Score",
-                f"{stats['independence_score']:.0%}",
-                help="How much the student figured out on their own",
-            )
+            st.metric("Independence Score", f"{stats['independence_score']:.0%}",
+                       help="How much the student figured out on their own")
 
     st.divider()
     if st.button("🔄 New Session", use_container_width=True):
         st.session_state.engine = None
         st.session_state.messages = []
         st.session_state.current_problem = None
-        st.session_state.session_log = []
         st.rerun()
 
 # --- Main Area ---
@@ -86,21 +79,18 @@ st.title("🧠 Socratic Engine")
 st.caption("An AI tutor that teaches by asking, not telling.")
 
 # --- No API Key Warning ---
-if not api_key:
-    st.info(
-        "👆 Enter your OpenAI API key in the sidebar to begin. "
-        "Your key is processed locally and never stored on any server."
-    )
+if backend_key == "openai" and not api_key:
+    st.info("👆 Enter your OpenAI API key in the sidebar, or switch to Ollama/Demo mode.")
     st.stop()
 
 # --- Initialize Engine ---
-if st.session_state.engine is None:
-    st.session_state.engine = SocraticEngine(api_key=api_key, model=model)
+if st.session_state.engine is None or getattr(st.session_state.engine, '_backend', None) != backend_key:
+    st.session_state.engine = SocraticEngine(backend=backend_key, api_key=api_key, model=model)
+    st.session_state.engine._backend = backend_key
 
 # --- Problem Selection ---
 if st.session_state.current_problem is None:
     st.markdown("### Choose a problem to work on")
-
     problems_for_topic = PROBLEMS[topic]
     for i, problem in enumerate(problems_for_topic):
         with st.container(border=True):
@@ -109,13 +99,11 @@ if st.session_state.current_problem is None:
             st.caption(f"Difficulty: {'⭐' * problem['difficulty']}")
             if st.button("Start", key=f"prob_{i}", use_container_width=True):
                 st.session_state.current_problem = problem
-                # Reset engine for new problem
-                st.session_state.engine = SocraticEngine(api_key=api_key, model=model)
+                st.session_state.engine = SocraticEngine(backend=backend_key, api_key=api_key, model=model)
+                st.session_state.engine._backend = backend_key
                 st.session_state.engine.set_problem(problem)
                 st.session_state.messages = []
-                st.session_state.session_log = []
                 st.rerun()
-
     st.stop()
 
 # --- Display Current Problem ---
@@ -131,12 +119,11 @@ with st.container(border=True, background_color="#1a1a2e"):
 st.divider()
 
 # --- Chat Interface ---
-# Display history
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# Initial greeting from tutor
+# Initial greeting
 if not st.session_state.messages:
     greeting = st.session_state.engine.start_session()
     st.session_state.messages.append({"role": "assistant", "content": greeting})
@@ -145,31 +132,19 @@ if not st.session_state.messages:
 
 # --- Chat Input ---
 if prompt := st.chat_input("Your response..."):
-    # Display user message
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Get tutor response
     with st.chat_message("assistant"):
-        with st.spinner("Thinking about your response..."):
+        with st.spinner("Thinking..."):
             response = st.session_state.engine.respond(prompt)
             st.markdown(response)
             st.session_state.messages.append({"role": "assistant", "content": response})
-
-    # Log the exchange
-    stats = st.session_state.engine.get_stats()
-    st.session_state.session_log.append({
-        "student": prompt,
-        "tutor": response,
-        "confusion": stats["confusion_level"],
-        "independence": stats["independence_score"],
-    })
 
 # --- Footer ---
 st.divider()
 st.caption(
     "Built for Rebuild the Classroom | LV8 Tech Hackathon | "
-    "This prototype teaches algebra through Socratic questioning. "
-    "The AI never gives answers — it asks questions that guide you to understanding."
+    "This prototype teaches algebra through Socratic questioning."
 )

@@ -1,21 +1,15 @@
 """
 Socratic Engine — Core AI Logic
 
-The heart of the system. Instead of answering questions, it:
-1. Presents a problem
-2. Asks the student to think through it
-3. Analyzes the student's reasoning
-4. Asks targeted questions to expose gaps
-5. Adapts based on confusion signals
-6. Tracks learning progress
-
-The key insight: confusion is not failure — it's the precondition for learning.
-The engine detects confusion and INCREASES support, not decreases it.
+Supports multiple backends:
+- Ollama (local, free) — default
+- Mock (rule-based, no API) — for demo
+- OpenAI (paid) — optional
 """
 
 import json
 import re
-from openai import OpenAI
+import random
 
 
 # --- System Prompt ---
@@ -29,9 +23,8 @@ RULES:
 5. When they're confused, simplify — go back one step
 6. When they're right, go deeper — ask "why does this work?"
 7. Keep responses SHORT (2-4 sentences max)
-8. Use their name if they share it
-9. Track what they understand and what they don't
-10. Celebrate small insights, not just final answers
+8. Track what they understand and what they don't
+9. Celebrate small insights, not just final answers
 
 RESPONSE PATTERNS:
 - Student is lost: "Let's take a step back. What do you think [simpler question]?"
@@ -39,37 +32,46 @@ RESPONSE PATTERNS:
 - Student is close: "You're almost there. What happens if you [nudge]?"
 - Student gets it: "Exactly! Now, why do you think that works?"
 - Student asks for answer: "I could tell you, but you'd forget it tomorrow. What's your best guess?"
-- Student is frustrated: "This is hard, and that's okay. Let's try a different angle. What if [simpler framing]?"
+- Student is frustrated: "This is hard, and that's okay. Let's try a different angle." """
 
-ADAPTIVE BEHAVIOR:
-- If student gives short/vague answers → ask more specific, guided questions
-- If student shows confusion → slow down, break into smaller steps
-- If student demonstrates understanding → increase complexity
-- If student is guessing → ask them to explain their reasoning step by step
-- If student gives correct reasoning → confirm and push for deeper understanding
-
-TRACKING:
-After each student response, internally assess:
-- confusion_level: 0.0-1.0 (1.0 = completely lost)
-- independence_score: 0.0-1.0 (1.0 = fully independent reasoning)
-- key_concepts_mastered: list of concepts they've demonstrated understanding of
-- next_concept_to_target: what to guide them toward next
-
-End the session when:
-- Student solves the problem with clear understanding (not guessing)
-- Or after 15 exchanges (to prevent frustration)
-
-When ending, summarize what they learned and what to practice."""
+# --- Mock Responses (rule-based, no API needed) ---
+MOCK_RESPONSES = {
+    "greeting": [
+        "I see the problem. Before I say anything — what's your first instinct? Even a guess counts.",
+        "Take a look at this. Don't solve it yet. What do you notice first?",
+        "Here's a problem for you. What's the first thing you'd try?",
+    ],
+    "confusion": [
+        "No worries. Let's simplify. What do you think the FIRST step should be?",
+        "That's okay — this part trips everyone up. Can you tell me what you understand so far?",
+        "Let's slow down. Forget the whole problem for a second. What's one thing you DO know?",
+    ],
+    "partial": [
+        "Good start! Now, can you explain WHY you did that step?",
+        "Interesting. What made you choose that approach?",
+        "You're on the right track. What would happen if you applied the same logic to the other side?",
+    ],
+    "correct": [
+        "Exactly! Now, WHY does that work? Could you explain it to someone who's never seen this before?",
+        "Nice! What if I changed one number — would your approach still work?",
+        "You got it. Here's a harder question: why can't you just skip that step?",
+    ],
+    "probing": [
+        "Walk me through that reasoning. What's happening at each step?",
+        "If you had to teach this to a 10-year-old, how would you explain it?",
+        "What would go wrong if you did it the other way around?",
+    ],
+}
 
 
 class SocraticEngine:
     """Manages Socratic dialogue sessions for math learning."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini"):
-        self.client = OpenAI(api_key=api_key)
-        self.model = model
+    def __init__(self, backend: str = "ollama", api_key: str = None, model: str = None):
+        self.backend = backend
         self.conversation_history = []
         self.problem = None
+        self.exchange_count = 0
         self.stats = {
             "questions_asked": 0,
             "confusion_level": 0.3,
@@ -78,6 +80,13 @@ class SocraticEngine:
             "concepts_mastered": [],
             "next_concept": None,
         }
+
+        if backend == "ollama":
+            self.ollama_model = model or "qwen2.5:3b"
+        elif backend == "openai":
+            from openai import OpenAI
+            self.client = OpenAI(api_key=api_key)
+            self.openai_model = model or "gpt-4o-mini"
 
     def set_problem(self, problem: dict):
         """Set the current problem."""
@@ -89,19 +98,6 @@ class SocraticEngine:
         if not self.problem:
             return "Let's start! Pick a problem from the sidebar."
 
-        system_msg = {
-            "role": "system",
-            "content": SYSTEM_PROMPT
-            + f"\n\nCURRENT PROBLEM:\n{self.problem['problem_text']}\n\n"
-            f"KEY CONCEPT: {self.problem.get('key_concept', 'algebraic reasoning')}\n"
-            f"COMMON MISCONCEPTIONS: {json.dumps(self.problem.get('misconceptions', []))}\n"
-            f"DIFFICULTY: {self.problem.get('difficulty', 3)}/5\n\n"
-            "Start by greeting the student and presenting the problem. "
-            "Ask them to try solving it and explain their thinking.",
-        }
-        self.conversation_history = [system_msg]
-
-        # Add problem presentation
         intro = (
             f"**{self.problem['title']}**\n\n"
             f"{self.problem['problem_text']}\n\n"
@@ -110,111 +106,139 @@ class SocraticEngine:
             f"your thinking process is what matters most. "
             f"What's your first step?"
         )
-        self.conversation_history.append({"role": "assistant", "content": intro})
+
+        system_msg = {
+            "role": "system",
+            "content": SYSTEM_PROMPT
+            + f"\n\nCURRENT PROBLEM:\n{self.problem['problem_text']}\n\n"
+            f"KEY CONCEPT: {self.problem.get('key_concept', 'algebraic reasoning')}\n"
+            f"COMMON MISCONCEPTIONS: {json.dumps(self.problem.get('misconceptions', []))}\n"
+            "Start by greeting the student and presenting the problem. "
+            "Ask them to try solving it and explain their thinking.",
+        }
+        self.conversation_history = [system_msg, {"role": "assistant", "content": intro}]
         self.stats["questions_asked"] = 1
+        self.exchange_count = 0
         return intro
 
     def respond(self, student_input: str) -> str:
         """Generate a Socratic response to the student's input."""
-        self.conversation_history.append(
-            {"role": "user", "content": student_input}
-        )
+        self.exchange_count += 1
+        self.conversation_history.append({"role": "user", "content": student_input})
+
+        # Update stats first
+        self._update_stats(student_input)
+
+        # Route to backend
+        if self.backend == "mock":
+            tutor_response = self._mock_respond(student_input)
+        elif self.backend == "ollama":
+            tutor_response = self._ollama_respond()
+        elif self.backend == "openai":
+            tutor_response = self._openai_respond()
+        else:
+            tutor_response = "Backend not configured. Please select one in the sidebar."
+
+        self.conversation_history.append({"role": "assistant", "content": tutor_response})
+        self.stats["questions_asked"] += 1
+        return tutor_response
+
+    def _mock_respond(self, student_input: str) -> str:
+        """Rule-based response — no API needed."""
+        lower = student_input.lower()
+
+        # Detect confusion
+        confusion_signals = ["don't understand", "confused", "don't get", "lost", "no idea", "hard", "idk"]
+        if any(s in lower for s in confusion_signals):
+            return random.choice(MOCK_RESPONSES["confusion"])
+
+        # Detect insight
+        insight_signals = ["oh i see", "oh!", "wait", "so basically", "makes sense", "because", "if i", "then"]
+        if any(s in lower for s in insight_signals):
+            return random.choice(MOCK_RESPONSES["correct"])
+
+        # Detect short/vague
+        if len(student_input.split()) < 8:
+            return random.choice(MOCK_RESPONSES["probing"])
+
+        # Default: probe reasoning
+        return random.choice(MOCK_RESPONSES["partial"])
+
+    def _ollama_respond(self) -> str:
+        """Call local Ollama instance."""
+        import httpx
+
+        system_msg = self.conversation_history[0] if self.conversation_history[0]["role"] == "system" else None
+        messages = [m for m in self.conversation_history if m["role"] != "system"]
+        if system_msg:
+            messages.insert(0, system_msg)
 
         # Add tracking context
-        tracking_context = (
-            f"\n\n[ENGINE STATE]\n"
-            f"Confusion level: {self.stats['confusion_level']:.2f}\n"
-            f"Independence: {self.stats['independence_score']:.2f}\n"
-            f"Concepts mastered: {self.stats['concepts_mastered']}\n"
-            f"Next concept to target: {self.stats['next_concept']}\n"
-            f"Questions so far: {self.stats['questions_asked']}\n"
-            f"Adapt your response based on these metrics."
+        tracking = (
+            f"\n[STATE] Confusion: {self.stats['confusion_level']:.2f} | "
+            f"Independence: {self.stats['independence_score']:.2f} | "
+            f"Questions asked: {self.stats['questions_asked']}"
         )
+        if messages[0]["role"] == "system":
+            messages[0] = {"role": "system", "content": messages[0]["content"] + tracking}
 
-        # Modify last system message with tracking
+        try:
+            resp = httpx.post(
+                "http://localhost:11434/api/chat",
+                json={"model": self.ollama_model, "messages": messages, "stream": False},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            return resp.json()["message"]["content"]
+        except Exception as e:
+            return f"Ollama error: {str(e)[:100]}. Make sure Ollama is running: `ollama serve`"
+
+    def _openai_respond(self) -> str:
+        """Call OpenAI API."""
         messages_for_api = self.conversation_history.copy()
+
+        tracking = (
+            f"\n[STATE] Confusion: {self.stats['confusion_level']:.2f} | "
+            f"Independence: {self.stats['independence_score']:.2f} | "
+            f"Questions asked: {self.stats['questions_asked']}"
+        )
         if messages_for_api[0]["role"] == "system":
-            messages_for_api[0] = {
-                "role": "system",
-                "content": messages_for_api[0]["content"] + tracking_context,
-            }
+            messages_for_api[0] = {"role": "system", "content": messages_for_api[0]["content"] + tracking}
 
         try:
             response = self.client.chat.completions.create(
-                model=self.model,
+                model=self.openai_model,
                 messages=messages_for_api,
                 temperature=0.7,
                 max_tokens=200,
             )
-            tutor_response = response.choices[0].message.content
+            return response.choices[0].message.content
         except Exception as e:
-            tutor_response = (
-                f"I'm having trouble connecting. Can you rephrase that? "
-                f"Error: {str(e)[:100]}"
-            )
+            return f"OpenAI error: {str(e)[:100]}"
 
-        self.conversation_history.append(
-            {"role": "assistant", "content": tutor_response}
-        )
+    def _update_stats(self, student_input: str):
+        """Update session statistics based on student input."""
+        lower = student_input.lower()
 
-        # Update stats based on student input analysis
-        self._update_stats(student_input, tutor_response)
-
-        self.stats["questions_asked"] += 1
-        return tutor_response
-
-    def _update_stats(self, student_input: str, tutor_response: str):
-        """Update session statistics based on exchange analysis."""
-        lower_input = student_input.lower()
-
-        # Detect confusion signals
         confusion_signals = [
-            "i don't understand",
-            "i'm confused",
-            "i don't get it",
-            "what?",
-            "huh",
-            "idk",
-            "i have no idea",
-            "this is hard",
-            "i'm lost",
-            "can you just tell me",
-            "what's the answer",
+            "don't understand", "confused", "don't get", "what?", "huh",
+            "idk", "no idea", "hard", "lost", "tell me", "what's the answer",
         ]
-        if any(signal in lower_input for signal in confusion_signals):
-            self.stats["confusion_level"] = min(
-                1.0, self.stats["confusion_level"] + 0.15
-            )
+        if any(s in lower for s in confusion_signals):
+            self.stats["confusion_level"] = min(1.0, self.stats["confusion_level"] + 0.15)
         elif len(student_input.split()) > 20:
-            # Long response usually means they're engaging
-            self.stats["confusion_level"] = max(
-                0.0, self.stats["confusion_level"] - 0.1
-            )
+            self.stats["confusion_level"] = max(0.0, self.stats["confusion_level"] - 0.1)
 
-        # Detect insight signals
         insight_signals = [
-            "oh i see",
-            "oh!",
-            "wait",
-            "so basically",
-            "that makes sense",
-            "i think i get it",
-            "because",
-            "the reason is",
-            "if i",
-            "then",
+            "oh i see", "oh!", "wait", "so basically", "makes sense",
+            "i think i get", "because", "the reason is", "if i", "then",
         ]
-        if any(signal in lower_input for signal in insight_signals):
+        if any(s in lower for s in insight_signals):
             self.stats["insights"] += 1
-            self.stats["independence_score"] = min(
-                1.0, self.stats["independence_score"] + 0.1
-            )
+            self.stats["independence_score"] = min(1.0, self.stats["independence_score"] + 0.1)
 
-        # Detect guessing (short, no reasoning)
         if len(student_input.split()) < 5 and "?" not in student_input:
-            self.stats["independence_score"] = max(
-                0.0, self.stats["independence_score"] - 0.05
-            )
+            self.stats["independence_score"] = max(0.0, self.stats["independence_score"] - 0.05)
 
     def get_stats(self) -> dict:
         """Return current session statistics."""

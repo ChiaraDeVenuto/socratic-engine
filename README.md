@@ -4,16 +4,36 @@
 
 Built for [Rebuild the Classroom](https://unstop.com/hackathons/rebuild-the-classroom-lv8-tech) | LV8 Tech Hackathon
 
-## Quick Start
+## Quick Start (3 options, all free)
 
+### Option 1: Ollama (recommended, free)
 ```bash
-git clone https://github.com/chiara-de-venuto/socratic-engine.git
+# Install Ollama: https://ollama.com
+ollama pull qwen2.5:3b
+git clone https://github.com/ChiaraDeVenuto/socratic-engine.git
 cd socratic-engine
 pip install -r requirements.txt
 streamlit run app.py
+# Select "Ollama (free, local)" in sidebar
 ```
 
-Enter your OpenAI API key in the sidebar.
+### Option 2: Demo mode (no API, no install)
+```bash
+git clone https://github.com/ChiaraDeVenuto/socratic-engine.git
+cd socratic-engine
+pip install -r requirements.txt
+streamlit run app.py
+# Select "Demo (no API)" in sidebar
+```
+
+### Option 3: OpenAI (paid)
+```bash
+git clone https://github.com/ChiaraDeVenuto/socratic-engine.git
+cd socratic-engine
+pip install -r requirements.txt
+streamlit run app.py
+# Select "OpenAI (paid)" and enter your API key
+```
 
 ## What is this?
 
@@ -32,7 +52,7 @@ Most AI tutors give answers. Socratic Engine asks questions until you understand
 ## Tech Stack
 
 - **Frontend:** Streamlit
-- **AI Engine:** OpenAI GPT-4o-mini (configurable)
+- **AI Engine:** Ollama (local/free), OpenAI (paid), or Demo (rule-based)
 - **Language:** Python 3.10+
 
 ## Scoring Alignment
